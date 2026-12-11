@@ -67,16 +67,50 @@
 #
 # ============================================================
 
-from snowflake.snowpark.functions import col, avg, stddev, count
+from snowflake.snowpark.functions import col, avg, stddev, count, round as round_
 from snowflake.snowpark.functions import max as max_, min as min_
 from snowflake.snowpark.functions import sum as sum_, when, lit
 
 
 def model(dbt, session):
-    # TODO: Reference your warehouse models via dbt.ref()
-    # TODO: Compute derived columns before aggregation
-    # TODO: Aggregate per symbol using .groupBy().agg()
-    # TODO: Join Cortex sentiment scores via session.sql()
-    # TODO: Return the final Snowpark DataFrame
-    # Placeholder so the template compiles; REPLACE this return with your own DataFrame.
-    return session.sql("select 1 as placeholder")
+    dbt.config(materialized="table")
+
+    # 1. Reference warehouse models
+    stocks = dbt.ref("fct_daily_stocks")
+    news = dbt.ref("dim_news")
+
+    # 2. Per-symbol statistical features
+    stats = stocks.group_by("SYMBOL").agg(
+        count(lit(1)).alias("TRADING_DAYS"),
+        min_("TRADE_DATE").alias("FIRST_TRADE_DATE"),
+        max_("TRADE_DATE").alias("LAST_TRADE_DATE"),
+        max_("HIGH").alias("PERIOD_HIGH"),
+        min_("LOW").alias("PERIOD_LOW"),
+        round_(avg("CLOSE"), 4).alias("AVG_CLOSE"),
+        round_(avg("VOLUME"), 0).alias("AVG_DAILY_VOLUME"),
+        sum_("VOLUME").alias("TOTAL_VOLUME"),
+        round_(avg("DAILY_RANGE"), 4).alias("AVG_DAILY_RANGE"),
+        round_(stddev("PCT_CHANGE"), 4).alias("RETURN_VOLATILITY"),
+        round_(avg("PCT_CHANGE"), 4).alias("AVG_DAILY_RETURN_PCT"),
+        sum_(when(col("DAILY_CHANGE") > 0, 1).otherwise(0)).alias("UP_DAYS"),
+        sum_(when(col("DAILY_CHANGE") < 0, 1).otherwise(0)).alias("DOWN_DAYS"),
+    )
+
+    # 3. Cortex sentiment on aggregated headlines (SQL inside Python)
+    news.create_or_replace_temp_view("DIM_NEWS_TMP")
+    sentiment = session.sql("""
+        WITH news_by_day AS (
+            SELECT SYMBOL, DATE_KEY,
+                   LISTAGG(HEADLINE, '. ') WITHIN GROUP (ORDER BY PUBLISHED_AT) AS HEADLINES
+            FROM DIM_NEWS_TMP
+            WHERE HEADLINE IS NOT NULL
+            GROUP BY SYMBOL, DATE_KEY
+        )
+        SELECT SYMBOL,
+               ROUND(AVG(SNOWFLAKE.CORTEX.SENTIMENT(LEFT(HEADLINES, 8000))), 4) AS SENTIMENT_SCORE
+        FROM news_by_day
+        GROUP BY SYMBOL
+    """)
+
+    # 4. One row per symbol; symbols with no news get NULL sentiment
+    return stats.join(sentiment, on="SYMBOL", how="left")

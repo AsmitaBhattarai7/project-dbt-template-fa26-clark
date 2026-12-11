@@ -43,4 +43,48 @@
 -- ============================================================
 
 -- TODO: Write your CTEs and SELECT statement below
-select 1 as placeholder  -- placeholder so the template compiles; DELETE this line when you write your own SELECT
+WITH news_by_day AS (
+    -- dim_news is one row per article; collapse it to SYMBOL + DATE grain
+    SELECT
+        SYMBOL,
+        DATE_KEY,
+        COUNT(*) AS NEWS_ARTICLE_COUNT,
+        LISTAGG(HEADLINE, ' | ') WITHIN GROUP (ORDER BY PUBLISHED_AT) AS HEADLINES
+    FROM {{ ref('dim_news') }}
+    GROUP BY SYMBOL, DATE_KEY
+)
+
+SELECT
+    -- Grain: one row per SYMBOL + TRADE_DATE
+    f.SYMBOL,
+    f.TRADE_DATE,
+
+    -- Daily price performance
+    f.OPEN,
+    f.HIGH,
+    f.LOW,
+    f.CLOSE,
+    f.VOLUME,
+    f.DAILY_RANGE,
+    f.DAILY_CHANGE,
+    f.PCT_CHANGE,
+    f.DIRECTION,
+
+    -- News coverage that day (0 if no news)
+    COALESCE(n.NEWS_ARTICLE_COUNT, 0) AS NEWS_ARTICLE_COUNT,
+    n.HEADLINES,
+
+    -- Historical context from dim_symbols
+    s.ALL_TIME_HIGH,
+    s.ALL_TIME_LOW,
+    s.AVG_CLOSE_PRICE,
+
+    -- Distance from all-time high (always <= 0)
+    ROUND(DIV0(f.CLOSE - s.ALL_TIME_HIGH, s.ALL_TIME_HIGH) * 100, 4) AS PCT_FROM_ATH
+
+FROM {{ ref('fct_daily_stocks') }} f
+LEFT JOIN news_by_day n
+    ON  f.SYMBOL     = n.SYMBOL
+    AND f.TRADE_DATE = n.DATE_KEY
+LEFT JOIN {{ ref('dim_symbols') }} s
+    ON  f.SYMBOL = s.SYMBOL

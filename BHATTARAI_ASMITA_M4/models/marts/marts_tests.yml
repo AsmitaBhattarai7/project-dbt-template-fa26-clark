@@ -1,0 +1,30 @@
+version: 2
+
+models:
+  - name: stock_news_daily
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns:
+            - SYMBOL
+            - TRADE_DATE
+    columns:
+      - name: SYMBOL
+        tests:
+          - not_null
+      - name: TRADE_DATE
+        tests:
+          - not_null
+      - name: NEWS_ARTICLE_COUNT
+        tests:
+          - not_null
+      - name: DIRECTION
+        tests:
+          - accepted_values:
+              values: ['UP', 'DOWN', 'FLAT']
+
+  - name: market_volatility_metrics
+    columns:
+      - name: SYMBOL
+        tests:
+          - not_null
+          - unique
